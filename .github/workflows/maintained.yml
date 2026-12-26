@@ -1,0 +1,122 @@
+name: Maintained release
+on:
+  push:
+    tags: ['v*-fork.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maintained-release
+  cancel-in-progress: false
+
+env:
+  GH_REPO: delete-cloud/FineTune
+
+jobs:
+  build:
+    if: github.repository == 'delete-cloud/FineTune' && github.ref_type == 'tag'
+    runs-on: macos-26
+    timeout-minutes: 35
+    outputs:
+      build: ${{ steps.tag.outputs.build }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate tag and source
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork\.([1-9][0-9]{0,8})$ ]]
+          version=${BASH_REMATCH[1]}
+          build=${BASH_REMATCH[2]}
+          test "$(gh api "repos/$GH_REPO/branches/maintained" --jq .commit.sha)" = "$GITHUB_SHA"
+          python3 - "$build" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          previous = [int(e.text) for e in ET.parse("updates/appcast.xml").findall("./channel/item/{*}version")]
+          if int(sys.argv[1]) <= max([39, *previous]):
+              raise SystemExit("Build number must increase")
+          PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Run audio and update tests, build and sign the application
+        run: bash scripts/build-maintained.sh "${{ steps.tag.outputs.version }}" "${{ steps.tag.outputs.build }}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: application
+          path: ${{ runner.temp }}/finetune/artifact/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 12
+    environment: sparkle-release
+    permissions:
+      contents: write
+    env:
+      BUILD: ${{ needs.build.outputs.build }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: application
+          path: dist
+      - name: Verify pinned Sparkle tools and stage a single archive
+        run: |
+          set -euo pipefail
+          test -f "dist/FineTune-$BUILD.zip"
+          test "$(find dist -mindepth 1 | wc -l)" -eq 1
+          curl -fsSL --retry 3 -o tools.zip https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip
+          echo 'a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628  tools.zip' | shasum -a 256 -c -
+          ditto -x -k tools.zip tools
+      - name: Sign and verify the archive and bundle-bound feed
+        env:
+          SIGNING_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          key=${SIGNING_KEY:?Missing environment signing key}
+          unset SIGNING_KEY
+          base="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
+          printf '%s\n' "$key" | tools/bin/generate_appcast --ed-key-file - --maximum-deltas 0 \
+            --download-url-prefix "$base/" dist
+          printf '%s\n' "$key" | tools/bin/sign_update --ed-key-file - --verify dist/appcast.xml
+          signature=$(python3 - "$base/FineTune-$BUILD.zip" <<'PY'
+          import os, sys, xml.etree.ElementTree as ET
+          channel = ET.parse('dist/appcast.xml').find('channel')
+          ns = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
+          assert channel.findtext(ns+'bundleIdentifier') == 'com.finetuneapp.FineTune'
+          item, = channel.findall('item')
+          assert item.findtext(ns+'version') == os.environ['BUILD']
+          enclosure = item.find('enclosure')
+          assert enclosure.attrib['url'] == sys.argv[1]
+          print(enclosure.attrib[ns+'edSignature'])
+          PY
+          )
+          printf '%s\n' "$key" | tools/bin/sign_update --ed-key-file - --verify "dist/FineTune-$BUILD.zip" "$signature"
+      - name: Publish prerelease, verify public bytes, then advance only the fork feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip() { gh api "repos/$GH_REPO/branches/maintained" --jq .commit.sha; }
+          test "$(tip)" = "$GITHUB_SHA"
+          tag="$GITHUB_REF_NAME"
+          file="FineTune-$BUILD.zip"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "dist/$file" --verify-tag --prerelease \
+              --title "FineTune $tag (Apple silicon)" \
+              --notes "Personal build for the maintained fork. Ad hoc signed, not notarized. macOS may ask for audio capture permission again."
+          fi
+          curl -fsSL --retry 5 --retry-all-errors -o public.zip "https://github.com/$GH_REPO/releases/download/$tag/$file"
+          cmp "dist/$file" public.zip
+          endpoint="repos/$GH_REPO/contents/updates/appcast.xml"
+          sha=$(gh api "$endpoint?ref=$GITHUB_SHA" --jq .sha)
+          test "$(tip)" = "$GITHUB_SHA"
+          gh api --method PUT "$endpoint" -f branch=maintained -f sha="$sha" \
+            -f message="Update signed fork feed for $tag" \
+            -f content="$(base64 < dist/appcast.xml | tr -d '\n')" --jq .commit.html_url

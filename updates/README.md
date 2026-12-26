@@ -1,23 +1,16 @@
-# FineTune maintained builds
+# Maintained releases
 
-`maintained` reads [this signed feed](https://raw.githubusercontent.com/delete-cloud/FineTune/maintained/updates/appcast.xml). The repository root appcast belongs to upstream. Keep `main` as the unmodified upstream mirror. The upstream tag workflow is disabled on the maintained branch of this fork.
+The [maintained feed](https://raw.githubusercontent.com/delete-cloud/FineTune/maintained/updates/appcast.xml) is separate from the upstream appcast. Keep the fork’s `main` branch as an unmodified upstream mirror. Only the maintained build uses this channel.
 
-Automatic checks are opt-in and installation needs confirmation. An empty feed is valid. A new commit alone never triggers a binary update.
+## Publish a personal build
 
-## Preparing a release on the signing Mac
+1. Review the tip of `maintained`. Check the app’s bundle ID, Sparkle public key and fork feed URL after any upstream merge. Review the release workflow before granting a tag access to signing.
+2. Create a lightweight GitHub tag at that exact commit named `v<major>.<minor>.<patch>-fork.<build>`. For example, `v1.9.0-fork.40` uses marketing version 1.9.0 and CFBundleVersion 40. Increase the build number across all releases, starting above 39. Never move an existing release tag.
+3. Watch [Maintained release](https://github.com/delete-cloud/FineTune/actions/workflows/maintained.yml). The first job runs focused tests in a quiet app host and builds the real entry point on Apple silicon. The second job verifies pinned Sparkle tools, signs the ZIP and feed, publishes a GitHub prerelease, checks the public bytes and commits the latest full update to `updates/appcast.xml` on `maintained`. The feed contains only the newest version.
+4. Wait for the raw feed to refresh. Use **Settings → Software Updates → Check Now** on the previous version. Confirm installation, relaunch, audio capture permissions, routing and microphone reconnection. Only the feed, not GitHub's prerelease flag, determines what Sparkle offers. Automatic checks are opt-in and installation requires confirmation.
 
-1. Build the reviewed maintained commit with a strictly increasing integer `CFBundleVersion` (the initial local installation uses 39). Keep the bundle ID `com.finetuneapp.FineTune`, the fork feed URL and its public key. Run the policy and audio regression tests. For distribution, use Developer ID signing, notarization and stapling. Check the finished app's signature. The Sparkle signature authenticates the update separately from macOS code signing.
-2. Use the Sparkle tools matching the pinned dependency. Keep the private key in the login Keychain under account `delete-cloud.FineTune.maintained`. Compare the public key printed by `generate_keys --account delete-cloud.FineTune.maintained -p` with the installed app's `SUPublicEDKey`. Keep a secure offline key backup. Losing the key requires a trusted manual reinstall.
-3. Prepare a versioned application ZIP in a clean staging directory. Set `TOOLS` to Sparkle's bin directory, `TAG` to the intended fork release tag, and `STAGE` to that directory. Run from the repository root.
+## Trust and recovery
 
-```sh
-set -eu
-account=delete-cloud.FineTune.maintained
-cp updates/appcast.xml "$STAGE/appcast.xml"
-"$TOOLS/generate_appcast" --account "$account" --maximum-deltas 0 \
-  --download-url-prefix "https://github.com/delete-cloud/FineTune/releases/download/$TAG/" \
-  "$STAGE"
-"$TOOLS/sign_update" --account "$account" --verify "$STAGE/appcast.xml"
-```
-
-4. Check the new item's version, enclosure URL, signature, bundle identifier and archive length. Publish the exact signed ZIP to the fork release first. Verify the downloaded bytes and signature before replacing `updates/appcast.xml` on `maintained` with the verified file. Do not reformat signed XML. After publication, verify the raw feed and test a real upgrade from the previous build, including audio permissions and input reconnection.
+- Keep `SPARKLE_PRIVATE_KEY` scoped to the `sparkle-release` environment with the **tag** rule `v*-fork.*`. Never grant signing to unreviewed workflows or pull requests. Limit repository write access to trusted maintainers. The matching local key is in the login Keychain under `delete-cloud.FineTune.maintained`. Keep a secure offline backup. Losing the key requires trusted manual reinstallation.
+- Packages are ad hoc signed and not notarized. A manual download may be blocked by Gatekeeper and an upgrade may require macOS privacy consent again. Keep a known-good local backup.
+- If signing or publishing fails, inspect the run before retrying. For a transient failure rerun the failed job on the same tag. Published assets must remain byte-identical. If the source changed, publish a higher numbered tag. Do not reformat signed XML.
