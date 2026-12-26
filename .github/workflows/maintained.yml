@@ -1,8 +1,11 @@
 name: Maintained release
 on:
-  push:
-    tags: ['v*-fork.*']
   workflow_dispatch:
+    inputs:
+      sha256:
+        description: SHA-256 reported by the reviewed Grok Build task
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -15,62 +18,70 @@ env:
   GH_REPO: delete-cloud/FineTune
 
 jobs:
-  build:
+  publish:
     if: github.repository == 'delete-cloud/FineTune' && github.ref_type == 'tag'
-    runs-on: macos-26
-    timeout-minutes: 35
-    outputs:
-      build: ${{ steps.tag.outputs.build }}
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    environment: sparkle-release
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Validate tag and source
-        id: tag
+      - name: Check release tag and fetch the reviewed Grok Build archive
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork\.([1-9][0-9]{0,8})$ ]]
           version=${BASH_REMATCH[1]}
           build=${BASH_REMATCH[2]}
           test "$(gh api "repos/$GH_REPO/branches/maintained" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GH_REPO/contents/updates/appcast.xml?ref=$GITHUB_SHA" --jq .content | base64 -D > previous.xml
+          gh api "repos/$GH_REPO/releases?per_page=100" > releases.json
           python3 - "$build" <<'PY'
-          import sys, xml.etree.ElementTree as ET
-          previous = [int(e.text) for e in ET.parse("updates/appcast.xml").findall("./channel/item/{*}version")]
-          if int(sys.argv[1]) <= max([39, *previous]):
+          import json, os, re, sys, xml.etree.ElementTree as ET
+          previous = [int(e.text) for e in ET.parse("previous.xml").findall("./channel/item/{*}version")]
+          build = sys.argv[1]
+          if int(build) <= max([39, *previous]):
               raise SystemExit("Build number must increase")
+          release, = (r for r in json.load(open('releases.json')) if r['tag_name'] == os.environ['GITHUB_REF_NAME'])
+          assert release['target_commitish'] == os.environ['GITHUB_SHA'] and release['prerelease']
+          asset, = release['assets']
+          assert asset['name'] == f'FineTune-{build}.zip' and asset['state'] == 'uploaded'
+          digest, = re.findall(r'^SHA256: ([a-f0-9]{64})\s*$', release['body'], re.M)
+          assert digest == os.environ['EXPECTED']
+          assert asset['digest'] == 'sha256:' + digest
+          with open('checksum', 'w') as f:
+              print(digest, ' dist/' + asset['name'], file=f)
+          with open('asset-id', 'w') as f:
+              print(int(asset['id']), file=f)
           PY
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-      - name: Run audio and update tests, build and sign the application
-        run: bash scripts/build-maintained.sh "${{ steps.tag.outputs.version }}" "${{ steps.tag.outputs.build }}"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: application
-          path: ${{ runner.temp }}/finetune/artifact/*.zip
-          if-no-files-found: error
-          retention-days: 1
-
-  publish:
-    needs: build
-    runs-on: macos-26
-    timeout-minutes: 12
-    environment: sparkle-release
-    permissions:
-      contents: write
-    env:
-      BUILD: ${{ needs.build.outputs.build }}
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: application
-          path: dist
-      - name: Verify pinned Sparkle tools and stage a single archive
+          mkdir dist
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$(cat asset-id)" > "dist/FineTune-$build.zip"
+          shasum -a 256 -c checksum
+          echo "BUILD=$build" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Verify the application without running it
         run: |
           set -euo pipefail
-          test -f "dist/FineTune-$BUILD.zip"
-          test "$(find dist -mindepth 1 | wc -l)" -eq 1
+          ditto -xk "dist/FineTune-$BUILD.zip" extracted
+          app=extracted/FineTune.app
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/FineTune")" = arm64
+          python3 - "$app/Contents/Info.plist" <<'PY'
+          import os, plistlib, sys
+          info = plistlib.load(open(sys.argv[1], 'rb'))
+          assert info['CFBundleVersion'] == os.environ['BUILD']
+          assert info['CFBundleShortVersionString'] == os.environ['VERSION']
+          assert info['CFBundleIdentifier'] == 'com.finetuneapp.FineTune'
+          assert info['SUFeedURL'] == 'https://raw.githubusercontent.com/delete-cloud/FineTune/maintained/updates/appcast.xml'
+          assert info['SUPublicEDKey'] == 'tPCUvRtozzPLgw3yLRfLPZ7U6e1cpnucrlq+aQCcsgQ='
+          for key in ('SURequireSignedFeed', 'SURequireFeedBundleIdentifier', 'SUVerifyUpdateBeforeExtraction'):
+              assert info[key] is True, key
+          PY
+      - name: Verify pinned Sparkle tools
+        run: |
+          set -euo pipefail
           curl -fsSL --retry 3 -o tools.zip https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip
           echo 'a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628  tools.zip' | shasum -a 256 -c -
           ditto -x -k tools.zip tools
@@ -107,10 +118,8 @@ jobs:
           test "$(tip)" = "$GITHUB_SHA"
           tag="$GITHUB_REF_NAME"
           file="FineTune-$BUILD.zip"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" "dist/$file" --verify-tag --prerelease \
-              --title "FineTune $tag (Apple silicon)" \
-              --notes "Personal build for the maintained fork. Ad hoc signed, not notarized. macOS may ask for audio capture permission again."
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$tag" --draft=false --prerelease --latest=false
           fi
           curl -fsSL --retry 5 --retry-all-errors -o public.zip "https://github.com/$GH_REPO/releases/download/$tag/$file"
           cmp "dist/$file" public.zip
