@@ -1,13 +1,19 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
-IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
-    <channel>
-        <title>FineTune — delete-cloud</title>
-        <link>https://github.com/delete-cloud/FineTune/releases</link>
-        <description>Signed updates for the maintained fork of FineTune.</description>
-        <sparkle:bundleIdentifier>com.finetuneapp.FineTune</sparkle:bundleIdentifier>
-    </channel>
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>FineTune</title>
+    <sparkle:bundleIdentifier>com.finetuneapp.FineTune</sparkle:bundleIdentifier>
+    <item>
+      <title>1.9.0 (41)</title>
+      <pubDate>Sat, 26 Dec 2026 18:44:04 +0000</pubDate>
+      <sparkle:version>41</sparkle:version>
+      <sparkle:shortVersionString>1.9.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <enclosure sparkle:edSignature="8JENUO3gx8EmCFCkKuSaAiQjgtdy3/mM8qF2osKhFGqs3o4lyX7VvXT+ZVafnKlFqDfkdk2lpB31Cc32HAAGAg==" url="https://github.com/delete-cloud/FineTune/releases/download/v1.9.0-fork.41/FineTune-41.zip" length="5134188" type="application/octet-stream" />
+    </item>
+  </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 8cZGi9yEPNJ+ZG1qzFUJgZTUgc92WPMUxVCDcaPnb9SJIriFls/yiBXalXJnXqUoCB/vO7aR1gGEG813QSouDA==
-length: 707
+edSignature: HYSYlQPhI+4iX5VVnOwYcUgLl6/gvOCuOAkP2CPJ9H0Ynyv71TkAEg0/tOci+PJ7Vke1KjDxujIc1aKAUhxuDQ==
+length: 914
 -->
