@@ -20,7 +20,7 @@ env:
 jobs:
   publish:
     if: github.repository == 'delete-cloud/FineTune' && github.ref_type == 'tag'
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     environment: sparkle-release
     permissions:
@@ -32,11 +32,25 @@ jobs:
           EXPECTED: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork\.([1-9][0-9]{0,8})$ ]]
+          [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork\.([1-9][0-9]{0,8})(-sign\.[1-9][0-9]*)?$ ]]
           version=${BASH_REMATCH[1]}
           build=${BASH_REMATCH[2]}
+          export TAG="v$version-fork.$build"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          export RELEASE_SHA
+          RELEASE_SHA=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
           test "$(gh api "repos/$GH_REPO/branches/maintained" --jq .commit.sha)" = "$GITHUB_SHA"
-          gh api "repos/$GH_REPO/contents/updates/appcast.xml?ref=$GITHUB_SHA" --jq .content | base64 -D > previous.xml
+          gh api "repos/$GH_REPO/contents/updates/appcast.xml?ref=$GITHUB_SHA" --jq .content | base64 -d > previous.xml
+          if [[ "$RELEASE_SHA" != "$GITHUB_SHA" ]]; then
+            gh api "repos/$GH_REPO/compare/$RELEASE_SHA...$GITHUB_SHA" > changes.json
+            python3 - <<'PY'
+          import json
+          d = json.load(open('changes.json'))
+          assert d['status'] == 'ahead' and len(d['files']) < 300
+          allowed = {'.github/workflows/maintained.yml', 'scripts/stage-maintained.sh', 'updates/README.md', 'scripts/sign-maintained.py'}
+          assert all(f['filename'] in allowed and not f.get('previous_filename') for f in d['files'])
+          PY
+          fi
           gh api "repos/$GH_REPO/releases?per_page=100" > releases.json
           python3 - "$build" <<'PY'
           import json, os, re, sys, xml.etree.ElementTree as ET
@@ -44,8 +58,8 @@ jobs:
           build = sys.argv[1]
           if int(build) <= max([39, *previous]):
               raise SystemExit("Build number must increase")
-          release, = (r for r in json.load(open('releases.json')) if r['tag_name'] == os.environ['GITHUB_REF_NAME'])
-          assert release['target_commitish'] == os.environ['GITHUB_SHA'] and release['prerelease']
+          release, = (r for r in json.load(open('releases.json')) if r['tag_name'] == os.environ['TAG'])
+          assert release['target_commitish'] == os.environ['RELEASE_SHA'] and release['prerelease']
           asset, = release['assets']
           assert asset['name'] == f'FineTune-{build}.zip' and asset['state'] == 'uploaded'
           digest, = re.findall(r'^SHA256: ([a-f0-9]{64})\s*$', release['body'], re.M)
@@ -61,54 +75,15 @@ jobs:
           shasum -a 256 -c checksum
           echo "BUILD=$build" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Verify the application without running it
-        run: |
-          set -euo pipefail
-          ditto -xk "dist/FineTune-$BUILD.zip" extracted
-          app=extracted/FineTune.app
-          codesign --verify --deep --strict "$app"
-          test "$(lipo -archs "$app/Contents/MacOS/FineTune")" = arm64
-          python3 - "$app/Contents/Info.plist" <<'PY'
-          import os, plistlib, sys
-          info = plistlib.load(open(sys.argv[1], 'rb'))
-          assert info['CFBundleVersion'] == os.environ['BUILD']
-          assert info['CFBundleShortVersionString'] == os.environ['VERSION']
-          assert info['CFBundleIdentifier'] == 'com.finetuneapp.FineTune'
-          assert info['SUFeedURL'] == 'https://raw.githubusercontent.com/delete-cloud/FineTune/maintained/updates/appcast.xml'
-          assert info['SUPublicEDKey'] == 'tPCUvRtozzPLgw3yLRfLPZ7U6e1cpnucrlq+aQCcsgQ='
-          for key in ('SURequireSignedFeed', 'SURequireFeedBundleIdentifier', 'SUVerifyUpdateBeforeExtraction'):
-              assert info[key] is True, key
-          PY
-      - name: Verify pinned Sparkle tools
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 -o tools.zip https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip
-          echo 'a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628  tools.zip' | shasum -a 256 -c -
-          ditto -x -k tools.zip tools
-      - name: Sign and verify the archive and bundle-bound feed
+          gh api "repos/$GH_REPO/contents/scripts/sign-maintained.py?ref=$GITHUB_SHA" --jq .content | base64 -d > sign-maintained.py
+          if ! /usr/bin/python3 -I -c 'import cryptography'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends python3-cryptography
+          fi
+      - name: Verify app metadata and sign the archive and feed
         env:
           SIGNING_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          key=${SIGNING_KEY:?Missing environment signing key}
-          unset SIGNING_KEY
-          base="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
-          printf '%s\n' "$key" | tools/bin/generate_appcast --ed-key-file - --maximum-deltas 0 \
-            --download-url-prefix "$base/" dist
-          printf '%s\n' "$key" | tools/bin/sign_update --ed-key-file - --verify dist/appcast.xml
-          signature=$(python3 - "$base/FineTune-$BUILD.zip" <<'PY'
-          import os, sys, xml.etree.ElementTree as ET
-          channel = ET.parse('dist/appcast.xml').find('channel')
-          ns = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
-          assert channel.findtext(ns+'bundleIdentifier') == 'com.finetuneapp.FineTune'
-          item, = channel.findall('item')
-          assert item.findtext(ns+'version') == os.environ['BUILD']
-          enclosure = item.find('enclosure')
-          assert enclosure.attrib['url'] == sys.argv[1]
-          print(enclosure.attrib[ns+'edSignature'])
-          PY
-          )
-          printf '%s\n' "$key" | tools/bin/sign_update --ed-key-file - --verify "dist/FineTune-$BUILD.zip" "$signature"
+        run: /usr/bin/python3 -I sign-maintained.py
       - name: Publish prerelease, verify public bytes, then advance only the fork feed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,7 +91,7 @@ jobs:
           set -euo pipefail
           tip() { gh api "repos/$GH_REPO/branches/maintained" --jq .commit.sha; }
           test "$(tip)" = "$GITHUB_SHA"
-          tag="$GITHUB_REF_NAME"
+          tag="$TAG"
           file="FineTune-$BUILD.zip"
           if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
             gh release edit "$tag" --draft=false --prerelease --latest=false

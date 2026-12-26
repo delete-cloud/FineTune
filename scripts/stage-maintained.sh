@@ -11,13 +11,17 @@ build=${BASH_REMATCH[1]}
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
 [[ "${archive##*/}" == "FineTune-$build.zip" ]]
 test "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$digest"
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+ditto -xk "$archive" "$work"
+codesign --verify --deep --strict "$work/FineTune.app"
 tip=$(gh api "repos/$GH_REPO/branches/maintained" --jq .commit.sha)
 if [[ "$tip" != "$source_sha" ]]; then
   # A publisher-only change may land while a build is running.
   gh api "repos/$GH_REPO/compare/$source_sha...$tip" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-allowed = {".github/workflows/maintained.yml", "scripts/stage-maintained.sh", "updates/README.md"}
+allowed = {".github/workflows/maintained.yml", "scripts/stage-maintained.sh", "scripts/sign-maintained.py", "updates/README.md"}
 if d["status"] != "ahead" or len(d["files"]) >= 300 or any(
     f["filename"] not in allowed or f.get("previous_filename") for f in d["files"]
 ):
