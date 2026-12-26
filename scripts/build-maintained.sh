@@ -27,7 +27,13 @@ SWIFT
     -only-testing:FineTuneTests/InputReconnectTests \
     -only-testing:FineTuneTests/AudioEngineTapInitialStateTests \
     -only-testing:FineTuneTests/AudioEngineToggleMuteTests \
-    -only-testing:FineTuneTests/DeviceVolumeTierTests test
+    -only-testing:FineTuneTests/VolumeControlTierCodableTests \
+    -only-testing:FineTuneTests/DeviceVolumeOverrideTests \
+    -only-testing:FineTuneTests/MockDeviceVolumeProvidingContractTests \
+    -only-testing:FineTuneTests/DeviceVolumeOverrideMuteSyncTests \
+    -only-testing:FineTuneTests/SettingsMigrationV10toV11Tests \
+    -only-testing:FineTuneTests/SettingsManagerDeviceVolumeTierOverrideRoundTrip \
+    -only-testing:FineTuneTests/DeviceVolumeStoredVolumeTests test
 )
 xcodebuild "${common[@]}" -configuration Release -derivedDataPath "$work/ReleaseDD" \
   MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" build
