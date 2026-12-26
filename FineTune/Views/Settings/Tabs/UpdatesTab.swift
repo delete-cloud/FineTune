@@ -27,8 +27,8 @@ struct UpdatesTab: View {
             VStack(alignment: .leading, spacing: 24) {
                 SettingsSection("Software Updates") {
                     SettingsRow(
-                        "Automatic updates",
-                        description: "Check for new versions automatically"
+                        "Automatic update checks",
+                        description: "Check delete-cloud/FineTune for signed releases. Installation requires confirmation."
                     ) {
                         Toggle("", isOn: automaticallyChecksBinding)
                             .toggleStyle(.switch)
@@ -43,6 +43,7 @@ struct UpdatesTab: View {
                         Button("Check Now") {
                             updateManager.checkForUpdates()
                         }
+                        .disabled(!updateManager.canCheckForUpdates)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }

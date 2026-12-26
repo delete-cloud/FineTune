@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>FineTune — delete-cloud</title>
+        <link>https://github.com/delete-cloud/FineTune/releases</link>
+        <description>Signed updates for the maintained fork of FineTune.</description>
+        <sparkle:bundleIdentifier>com.finetuneapp.FineTune</sparkle:bundleIdentifier>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: 8cZGi9yEPNJ+ZG1qzFUJgZTUgc92WPMUxVCDcaPnb9SJIriFls/yiBXalXJnXqUoCB/vO7aR1gGEG813QSouDA==
+length: 707
+-->
