@@ -525,6 +525,10 @@ final class DeviceVolumeMonitor: DeviceVolumeProviding {
         }
     }
 
+    func readDefaultInputDeviceID() -> AudioDeviceID? {
+        try? AudioDeviceID.readDefaultInputDevice()
+    }
+
     /// Sets a device as the macOS system default input device
     @discardableResult
     func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool {

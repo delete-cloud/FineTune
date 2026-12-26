@@ -128,7 +128,7 @@ final class MockAudioDeviceMonitor: AudioDeviceProviding {
     }
 
     func device(for uid: String) -> AudioDevice? { devicesByUID[uid] }
-    func inputDevice(for uid: String) -> AudioDevice? { devicesByUID[uid] }
+    func inputDevice(for uid: String) -> AudioDevice? { inputDevices.first { $0.uid == uid } }
     func device(for id: AudioDeviceID) -> AudioDevice? { devicesByID[id] }
 
     func start() {}
@@ -186,8 +186,17 @@ final class MockDeviceVolumeProviding: DeviceVolumeProviding {
     @discardableResult
     func setDefaultDevice(_ deviceID: AudioDeviceID) -> Bool { true }
 
+    // HAL changes before its default-input notification updates the cache.
+    var liveInputID: AudioDeviceID?
+    func readDefaultInputDeviceID() -> AudioDeviceID? { liveInputID }
+    private(set) var inputWrites: [AudioDeviceID] = []
+
     @discardableResult
-    func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool { true }
+    func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool {
+        inputWrites.append(deviceID)
+        liveInputID = deviceID
+        return true
+    }
 
     func outputVolumeBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
         if let uid = deviceMonitor.device(for: deviceID)?.uid,

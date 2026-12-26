@@ -11,6 +11,7 @@ protocol DeviceVolumeProviding: AnyObject {
     var defaultDeviceID: AudioDeviceID { get }
     var defaultDeviceUID: String? { get }
     var defaultInputDeviceUID: String? { get }
+    func readDefaultInputDeviceID() -> AudioDeviceID?
     var volumes: [AudioDeviceID: Float] { get }
     var muteStates: [AudioDeviceID: Bool] { get }
 

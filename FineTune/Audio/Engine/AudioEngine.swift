@@ -387,7 +387,7 @@ final class AudioEngine {
         deviceMonitor.onInputDeviceConnected = { [weak self] deviceUID, deviceName in
             self?.logger.info("Input device connected: \(deviceName) (\(deviceUID))")
             self?.settingsManager.ensureInputDeviceInPriority(deviceUID)
-            self?.handleInputDeviceConnected(deviceUID, name: deviceName)
+            self?.handleInputDeviceConnected(deviceUID)
         }
 
         deviceVolumeMonitor.onDefaultDeviceChanged = { [weak self] newDefaultUID in
@@ -2001,7 +2001,17 @@ final class AudioEngine {
 
     /// Handles changes to the default input device.
     /// Uses state machine to distinguish auto-switch (from device connection) vs user action.
-    private func handleDefaultInputDeviceChanged(_ newDefaultInputUID: String) {
+    func handleDefaultInputDeviceChanged(_ newDefaultInputUID: String) {
+        // HAL can announce the preferred mic before the debounced device list
+        // includes it. Don't undo that switch by enforcing the temporary fallback.
+        if settingsManager.appSettings.lockInputDevice,
+           newDefaultInputUID == settingsManager.preferredInputDeviceUID,
+           newDefaultInputUID != settingsManager.lockedInputDeviceUID,
+           deviceMonitor.inputDevice(for: newDefaultInputUID) == nil {
+            logger.info("Preferred input became default before enumeration; waiting for device list")
+            return
+        }
+
         // State machine: if we're waiting for macOS to auto-switch after input device connect,
         // check whether this change is the expected auto-switch or user intent.
         if case .pendingAutoSwitch(let pendingUID, let timeoutTask) = inputPriorityState {
@@ -2027,7 +2037,7 @@ final class AudioEngine {
                 return
             }
             // Case 2: Our own echo from the override. Consume without disrupting state machine.
-            if inputEchoTracker.consume(newDefaultInputUID) {
+            if consumeInputEcho(newDefaultInputUID) {
                 return
             }
             // Case 3: Genuine user intent — respect it.
@@ -2036,7 +2046,7 @@ final class AudioEngine {
         }
 
         // Suppress echo from our own input device override (when not in pendingAutoSwitch)
-        if inputEchoTracker.consume(newDefaultInputUID) {
+        if consumeInputEcho(newDefaultInputUID) {
             return
         }
 
@@ -2058,8 +2068,28 @@ final class AudioEngine {
         }
     }
 
+    private func consumeInputEcho(_ uid: String) -> Bool {
+        guard inputEchoTracker.consume(uid) else { return false }
+        // A delayed fallback echo belongs to the old lock. Check the live
+        // default before ignoring it; a newer write may already have won.
+        if settingsManager.appSettings.lockInputDevice,
+           let locked = settingsManager.lockedInputDeviceUID, locked != uid {
+            restoreLockedInputDevice()
+        }
+        return true
+    }
+
     /// Restores the locked input device, or falls back to built-in mic if unavailable.
     private func restoreLockedInputDevice() {
+        // Also handle launch with the preferred mic already connected: initial
+        // enumeration populates the list without sending connection callbacks.
+        if let preferred = settingsManager.preferredInputDeviceUID,
+           preferred != settingsManager.lockedInputDeviceUID,
+           deviceMonitor.inputDevice(for: preferred) != nil {
+            logger.info("Preferred input available, restoring lock")
+            settingsManager.setLockedInputDeviceUID(preferred)
+        }
+
         guard let lockedUID = settingsManager.lockedInputDeviceUID,
               let lockedDevice = deviceMonitor.inputDevice(for: lockedUID) else {
             // No locked device or it's unavailable - fall back to built-in
@@ -2067,8 +2097,16 @@ final class AudioEngine {
             return
         }
 
-        // Don't restore if already on the locked device
-        guard deviceVolumeMonitor.defaultInputDeviceUID != lockedUID else { return }
+        // A fallback write may have succeeded while its notification is still
+        // queued. The listener cache can still point to the preferred mic.
+        let current = deviceVolumeMonitor.readDefaultInputDeviceID()
+        logger.info("Input lock check: HAL=\(current ?? 0, privacy: .public) target=\(lockedDevice.id, privacy: .public)")
+        if let current, current != .unknown {
+            guard current != lockedDevice.id else { return }
+        } else {
+            // Preserve cache-based suppression if HAL is temporarily unreadable.
+            guard deviceVolumeMonitor.defaultInputDeviceUID != lockedUID else { return }
+        }
 
         logger.info("Restoring locked input device: \(lockedDevice.name)")
         if deviceVolumeMonitor.setDefaultInputDevice(lockedDevice.id) {
@@ -2127,17 +2165,8 @@ final class AudioEngine {
     }
 
     /// Called when an input device connects — restores locked/preferred device and guards against auto-switch.
-    private func handleInputDeviceConnected(_ deviceUID: String, name deviceName: String) {
+    private func handleInputDeviceConnected(_ deviceUID: String) {
         guard settingsManager.appSettings.lockInputDevice else { return }
-
-        // If the reconnected device is the user's preferred device, restore the lock to it
-        if let preferredUID = settingsManager.preferredInputDeviceUID,
-           deviceUID == preferredUID,
-           settingsManager.lockedInputDeviceUID != preferredUID,
-           let device = deviceMonitor.inputDevice(for: deviceUID) {
-            logger.info("Preferred input device reconnected: \(deviceName), restoring lock")
-            settingsManager.setLockedInputDeviceUID(device.uid)
-        }
 
         // Restore the user's locked device (not priority-based — lock overrides priority)
         restoreLockedInputDevice()
